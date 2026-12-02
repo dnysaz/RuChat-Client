@@ -5,6 +5,7 @@
 
 mod app;
 mod config;
+mod tls;
 mod ui;
 
 use anyhow::{bail, Context, Result};
@@ -45,6 +46,10 @@ struct Args {
     /// Config file path. Default: ~/.config/ruchat/config.json
     #[arg(short, long)]
     config: Option<PathBuf>,
+
+    /// TLS certificate SHA-256 fingerprint (hex). Empty = WebPki verification (public CA).
+    #[arg(long)]
+    cert_fingerprint: Option<String>,
 
     /// Forget the stored API key and prompt again.
     #[arg(long)]
@@ -96,6 +101,12 @@ async fn main() -> Result<()> {
     if let Some(username) = args.username {
         cfg.username = username.trim().to_string();
     }
+    if let Some(pin) = args.cert_fingerprint {
+        let pin = pin.trim().to_string();
+        if !pin.is_empty() {
+            cfg.cert_fingerprint = pin;
+        }
+    }
 
     let incomplete = cfg.server.trim().is_empty()
         || cfg.api_key.trim().is_empty()
@@ -115,7 +126,7 @@ async fn main() -> Result<()> {
             eprintln!("  Server : {}", cfg.server);
             eprintln!("  User   : {}", cfg.username);
             eprintln!("  Config : {}", path.display());
-            eprintln!("\n  Check the server address, API key, and VPS firewall.");
+            eprintln!("\n  Check the server address, API key, TLS certificate fingerprint, and VPS firewall.");
             eprintln!("  Re-run with --reset to re-enter the details.\n");
             std::process::exit(1);
         }
@@ -181,15 +192,27 @@ async fn main() -> Result<()> {
 }
 
 async fn connect(cfg: &config::Config) -> Result<Session> {
-    let url = config::ws_url(&cfg.server);
+    let url = config::ws_url(&cfg.server, Some(&cfg.cert_fingerprint));
 
-    let (ws, _) = tokio::time::timeout(
-        Duration::from_secs(10),
-        tokio_tungstenite::connect_async(&url),
-    )
-    .await
-    .map_err(|_| anyhow::anyhow!("timeout menghubungi {url}"))?
-    .with_context(|| format!("failed to connect to {url}"))?;
+    let (ws, _) = if url.starts_with("wss://") && !cfg.cert_fingerprint.trim().is_empty() {
+        let tls_config = tls::build_client_config(&cfg.cert_fingerprint)?;
+        let connector = tokio_tungstenite::Connector::Rustls(tls_config);
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            tokio_tungstenite::connect_async_tls_with_config(&url, None, false, Some(connector)),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("timeout menghubungi {url}"))?
+        .with_context(|| format!("failed to connect to {url}"))?
+    } else {
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            tokio_tungstenite::connect_async(&url),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("timeout menghubungi {url}"))?
+        .with_context(|| format!("failed to connect to {url}"))?
+    };
 
     let (mut sink, mut stream) = ws.split();
 

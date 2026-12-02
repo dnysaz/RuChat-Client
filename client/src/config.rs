@@ -15,6 +15,9 @@ pub struct Config {
     pub api_key: String,
     #[serde(default)]
     pub username: String,
+    /// SHA-256 TLS certificate fingerprint (hex, no separators). Empty = WebPki verification.
+    #[serde(default)]
+    pub cert_fingerprint: String,
 }
 
 /// Config file location (overridable via the `RUCHAT_CONFIG` env var).
@@ -95,10 +98,14 @@ pub fn normalize_server(raw: &str) -> String {
     s
 }
 
-pub fn ws_url(server: &str) -> String {
+pub fn ws_url(server: &str, pin: Option<&str>) -> String {
     let lower = server.to_lowercase();
     if lower.starts_with("ws://") || lower.starts_with("wss://") {
-        server.to_string()
+        return server.to_string();
+    }
+    let has_pin = pin.map(|p| !p.trim().is_empty()).unwrap_or(false);
+    if has_pin {
+        format!("wss://{server}")
     } else {
         format!("ws://{server}")
     }
@@ -135,6 +142,10 @@ pub fn prompt(cfg: &mut Config, path: &Path) -> Result<()> {
         bail!("username is required");
     }
     cfg.username = username.trim().to_string();
+
+    let default_pin = cfg.cert_fingerprint.trim().to_string();
+    let pin = ask("  4) TLS certificate fingerprint (SHA-256, hex; empty to use a public CA)", &default_pin)?;
+    cfg.cert_fingerprint = pin.trim().to_string();
 
     println!();
     Ok(())

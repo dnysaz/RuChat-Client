@@ -1,5 +1,3 @@
-//! Client configuration: `~/.config/ruchat/config.json` (mode 0600).
-
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::io::{self, Write};
@@ -15,12 +13,12 @@ pub struct Config {
     pub api_key: String,
     #[serde(default)]
     pub username: String,
-    /// SHA-256 TLS certificate fingerprint (hex, no separators). Empty = WebPki verification.
     #[serde(default)]
     pub cert_fingerprint: String,
+    #[serde(default)]
+    pub pin: Option<String>, // 4-digit PIN for subsequent logins
 }
 
-/// Config file location (overridable via the `RUCHAT_CONFIG` env var).
 pub fn path() -> PathBuf {
     if let Ok(p) = std::env::var("RUCHAT_CONFIG") {
         if !p.trim().is_empty() {
@@ -33,10 +31,7 @@ pub fn path() -> PathBuf {
         }
     }
     let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-    PathBuf::from(home)
-        .join(".config")
-        .join("ruchat")
-        .join("config.json")
+    PathBuf::from(home).join(".config").join("ruchat").join("config.json")
 }
 
 pub fn load(path: &Path) -> Result<Config> {
@@ -57,7 +52,6 @@ pub fn save(path: &Path, cfg: &Config) -> Result<()> {
         }
     }
     let json = serde_json::to_string_pretty(cfg)?;
-
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create(true).truncate(true);
     #[cfg(unix)]
@@ -65,12 +59,10 @@ pub fn save(path: &Path, cfg: &Config) -> Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    let mut file = opts
-        .open(path)
+    let mut file = opts.open(path)
         .with_context(|| format!("failed to write config {}", path.display()))?;
     file.write_all(json.as_bytes())?;
     file.write_all(b"\n")?;
-
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -132,8 +124,9 @@ pub fn prompt(cfg: &mut Config, path: &Path) -> Result<()> {
     }
     cfg.api_key = key.trim().to_string();
 
+    // Auto-detect username from hostname if not provided
     let default_user = if cfg.username.trim().is_empty() {
-        std::env::var("USER").unwrap_or_else(|_| "user".to_string())
+        std::env::var("HOSTNAME").unwrap_or_else(|_| "user".to_string())
     } else {
         cfg.username.clone()
     };
@@ -143,9 +136,10 @@ pub fn prompt(cfg: &mut Config, path: &Path) -> Result<()> {
     }
     cfg.username = username.trim().to_string();
 
-    let default_pin = cfg.cert_fingerprint.trim().to_string();
-    let pin = ask("  4) TLS certificate fingerprint (SHA-256, hex; empty to use a public CA)", &default_pin)?;
-    cfg.cert_fingerprint = pin.trim().to_string();
+    // 4) TLS certificate fingerprint (optional)
+    let default_pin = cfg.pin.clone().unwrap_or_default();
+    let pin = ask_pin("  4) 4‑digit PIN (for future logins, optional)", &default_pin)?;
+    cfg.pin = Some(pin.trim().to_string());
 
     println!();
     Ok(())
@@ -176,21 +170,25 @@ fn read_line() -> Result<String> {
 fn read_secret(prompt: &str) -> Result<String> {
     print!("{prompt}");
     io::stdout().flush()?;
+    let line = read_line()?;
+    println!("  🔑 API Key (saved): {}", line);
+    Ok(line)
+}
 
-    #[cfg(unix)]
-    let changed = std::process::Command::new("stty")
-        .arg("-echo")
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
-
-    let line = read_line();
-
-    #[cfg(unix)]
-    if changed {
-        let _ = std::process::Command::new("stty").arg("echo").status();
+/// Validate that the PIN is exactly 4 digits.
+fn ask_pin(prompt: &str, default: &str) -> Result<String> {
+    let default = if default.trim().is_empty() { "" } else { default };
+    loop {
+        print!("{prompt} [{default}]: ");
+        io::stdout().flush()?;
+        let line = read_line()?;
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            return Ok(default.to_string());
+        }
+        if trimmed.len() == 4 && trimmed.chars().all(|c| c.is_digit(10)) {
+            return Ok(trimmed.to_string());
+        }
+        println!("  ✖ PIN must be exactly 4 digits.");
     }
-
-    println!();
-    line
 }

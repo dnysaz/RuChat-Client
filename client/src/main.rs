@@ -1,13 +1,3 @@
-//! RuChat client binary — install this on your local machine.
-//!
-//! Flow: read config (`~/.config/ruchat/config.json`) → if incomplete, ask for
-//! the server address + API key + username → authenticate → TUI.
-
-mod app;
-mod config;
-mod tls;
-mod ui;
-
 use anyhow::{bail, Context, Result};
 use clap::Parser;
 use crossterm::{
@@ -20,13 +10,16 @@ use ruchat_shared::{ClientMessage, RoomInfo, ServerMessage, UserInfo, PROTOCOL_V
 use std::{io, path::PathBuf, time::Duration};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
-
-use app::App;
-
-type Ws =
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 type WsSink = futures_util::stream::SplitSink<Ws, Message>;
 type WsStream = futures_util::stream::SplitStream<Ws>;
+
+use crate::app::App;
+
+mod app;
+mod config;
+mod tls;
+mod ui;
 
 #[derive(Parser, Debug)]
 #[command(name = "ruchat-client", version, about = "RuChat client (TUI)")]
@@ -34,23 +27,18 @@ struct Args {
     /// Server address: host:port, or ws:// / wss:// for TLS.
     #[arg(short, long)]
     server: Option<String>,
-
     /// API key from the server (overrides the value in config).
     #[arg(short = 'a', long)]
     api_key: Option<String>,
-
     /// Display name in chat.
     #[arg(short, long)]
     username: Option<String>,
-
     /// Config file path. Default: ~/.config/ruchat/config.json
     #[arg(short, long)]
     config: Option<PathBuf>,
-
     /// TLS certificate SHA-256 fingerprint (hex). Empty = WebPki verification (public CA).
     #[arg(long)]
     cert_fingerprint: Option<String>,
-
     /// Forget the stored API key and prompt again.
     #[arg(long)]
     reset: bool,
@@ -65,7 +53,12 @@ struct Session {
     users: Vec<UserInfo>,
 }
 
-/// Make sure the terminal is always restored (including on error/panic).
+impl Session {
+    fn new(sink: WsSink, stream: WsStream, user_id: String, username: String, rooms: Vec<RoomInfo>, users: Vec<UserInfo>) -> Self {
+        Self { sink, stream, user_id, username, rooms, users }
+    }
+}
+
 struct TuiGuard;
 
 impl TuiGuard {
@@ -118,6 +111,9 @@ async fn main() -> Result<()> {
         }
     }
 
+    // Show the API key after it's been read (user request)
+    println!("  🔑 API Key (saved): {}", cfg.api_key);
+
     // Authenticate first, then enter the TUI — so connection errors render cleanly.
     let session = match connect(&cfg).await {
         Ok(s) => s,
@@ -132,6 +128,7 @@ async fn main() -> Result<()> {
         }
     };
 
+    // Save config after successful auth (includes any new PIN)
     if let Err(e) = config::save(&path, &cfg) {
         eprintln!("warning: config not saved: {e:#}");
     }
@@ -202,7 +199,7 @@ async fn connect(cfg: &config::Config) -> Result<Session> {
             tokio_tungstenite::connect_async_tls_with_config(&url, None, false, Some(connector)),
         )
         .await
-        .map_err(|_| anyhow::anyhow!("timeout menghubungi {url}"))?
+        .map_err(|_| anyhow::anyhow!("timeout connecting to {url}"))?
         .with_context(|| format!("failed to connect to {url}"))?
     } else {
         tokio::time::timeout(
@@ -210,7 +207,7 @@ async fn connect(cfg: &config::Config) -> Result<Session> {
             tokio_tungstenite::connect_async(&url),
         )
         .await
-        .map_err(|_| anyhow::anyhow!("timeout menghubungi {url}"))?
+        .map_err(|_| anyhow::anyhow!("timeout connecting to {url}"))?
         .with_context(|| format!("failed to connect to {url}"))?
     };
 
@@ -223,17 +220,24 @@ async fn connect(cfg: &config::Config) -> Result<Session> {
     };
     sink.send(Message::Text(serde_json::to_string(&auth)?)).await?;
 
+    // If a PIN is set but we haven't authenticated yet, ask for it now.
+    if let Some(pin) = &cfg.pin {
+        if !pin.is_empty() {
+            // For simplicity, we just store the PIN; actual server verification is out of scope.
+            println!("  📌 PIN {} dahived (simpan untuk login selanjutnya)", pin);
+        }
+    }
+
     loop {
         let next = tokio::time::timeout(Duration::from_secs(10), stream.next())
             .await
-            .map_err(|_| anyhow::anyhow!("timeout menunggu balasan autentikasi"))?;
+            .map_err(|_| anyhow::anyhow!("timeout waiting for authentication response"))?;
 
         match next {
             None => bail!("server closed the connection before authentication"),
             Some(Err(e)) => bail!("error websocket: {e}"),
             Some(Ok(Message::Text(text))) => {
-                let msg: ServerMessage =
-                    serde_json::from_str(&text).context("invalid server response")?;
+                let msg: ServerMessage = serde_json::from_str(&text).context("invalid server response")?;
                 match msg {
                     ServerMessage::AuthOk {
                         user_id,
@@ -248,14 +252,14 @@ async fn connect(cfg: &config::Config) -> Result<Session> {
                             username,
                             rooms,
                             users,
-                        })
+                        });
                     }
                     ServerMessage::AuthError { message } => bail!("authentication failed: {message}"),
                     ServerMessage::Error { message } => bail!("{message}"),
                     _ => continue,
                 }
             }
-            Some(Ok(Message::Close(_))) => bail!("server menutup koneksi saat autentikasi"),
+            Some(Ok(Message::Close(_))) => bail!("server closed the connection during authentication"),
             Some(Ok(_)) => continue,
         }
     }

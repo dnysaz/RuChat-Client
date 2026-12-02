@@ -10,7 +10,8 @@ Written in Rust + [ratatui](https://ratatui.rs).
 - **Online users panel** (who is connected and which room they are in)
 - Unread badges per room/DM, auto-scroll, manual scroll (PgUp/PgDn)
 - Config stored at `~/.config/ruchat/config.json` (mode `0600`)
-- Supports `ws://` and `wss://` (TLS, rustls) — ready for a deploy behind nginx
+- Supports `ws://` and `wss://` (TLS, rustls). For a self-signed server TLS
+  certificate, pin it with `--cert-fingerprint <SHA256_HEX>`.
 
 ## Install
 
@@ -33,11 +34,14 @@ cargo build --release --locked   # binary: target/release/ruchat-client
 ruchat-client
 ```
 
-Because there is no configuration yet, the client asks for **3 things**:
+Because there is no configuration yet, the client asks for **4 things**:
 
-1. **Server address** — e.g. `wss://your-domain.com/ruchat` or `VPS_IP:9001`
+1. **Server address** — e.g. `wss://127.0.0.1:9443` or `VPS_IP:9443`
 2. **API key** — created by the server (see `--show-key` in RuChat-Server)
 3. **Username** — your display name
+4. **TLS certificate fingerprint** (SHA-256, hex) — the fingerprint of the
+   server's certificate, printed by the server at startup (`--show-fingerprint`).
+   Leave it empty only if the server uses a publicly trusted certificate.
 
 After a successful authentication the configuration is saved and the TUI opens.
 Later runs ask for nothing.
@@ -45,7 +49,7 @@ Later runs ask for nothing.
 You can also skip the prompt:
 
 ```bash
-ruchat-client --server wss://your-domain.com/ruchat --api-key <KEY> --username alice
+ruchat-client --server wss://127.0.0.1:9443 --api-key <KEY> --username alice --cert-fingerprint <FINGERPRINT>
 ```
 
 | Flag | Description |
@@ -54,6 +58,7 @@ ruchat-client --server wss://your-domain.com/ruchat --api-key <KEY> --username a
 | `-a, --api-key` | API key (overrides config) |
 | `-u, --username` | display name (overrides config) |
 | `-c, --config` | alternative config path |
+| `--cert-fingerprint` | TLS certificate SHA-256 fingerprint to pin (empty = WebPki verification) |
 | `--reset` | forget the stored API key and prompt again |
 
 The config path can also be set with the `RUCHAT_CONFIG=/path/config.json` env var.
